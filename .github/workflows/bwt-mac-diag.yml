@@ -11,7 +11,11 @@ permissions:
   contents: read
 jobs:
   diag:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       CC: gcc
@@ -45,7 +49,7 @@ jobs:
           gunzip silesia.tar.gz
       - name: each codec alone
         run: |
-          ulimit -a
+          ulimit -a; ulimit -Hs; sysctl hw.memsize; sw_vers
           for c in bsc,0 aceapex,1 aceapex,13 aceapex,21 aceapex,22 aceapex,23; do
             set +e; ./turbobench silesia.tar -V0 -e$c -i1,1 > "res/one_$c.txt" 2>&1; echo "$c exit $?" | tee -a res/exit.txt; tail -4 "res/one_$c.txt"
           done; true
@@ -65,5 +69,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: bwt-mac-diag
+          name: bwt-mac-diag-${{ matrix.os }}
           path: res
