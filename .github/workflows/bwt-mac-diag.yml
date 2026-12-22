@@ -1,0 +1,69 @@
+# Diagnostics for the bus error of bwt-mac run 50986887244 (Apple M1, aceapex 22 / bsc 0 in one TurboBench process): each codec alone,
+# then under lldb with a backtrace, then the aceapex CLI at the same commit. Manual start only; no release, nothing is pushed.
+name: bwt-mac-diag
+on:
+  workflow_dispatch:
+    inputs:
+      ace_sha:
+        description: aceapex commit, full SHA
+        required: true
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CC: gcc
+      CXX: g++
+      ACE_SHA: ${{ inputs.ace_sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: powturbo/TurboBench
+          ref: 885db0967aa4449db1f5fe1669026dd2f7c32d22
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: aceapex at the given commit
+        run: |
+          set -euo pipefail
+          git -C aceapex fetch -q origin "$ACE_SHA"
+          git -C aceapex checkout -q "$ACE_SHA"
+          git -C aceapex submodule update --init --recursive -q
+          test "$(git -C aceapex rev-parse HEAD)" = "$ACE_SHA"
+          mkdir -p res; echo "$ACE_SHA" > res/aceapex.sha
+      - name: Build (as release.yml, macOS)
+        run: |
+          set -euo pipefail
+          brew install nasm libomp llvm golang zstd pkg-config
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          make > res/build.log 2>&1 || { tail -50 res/build.log; exit 1; }
+          curl -fL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz
+          gunzip silesia.tar.gz
+      - name: each codec alone
+        run: |
+          ulimit -a
+          for c in bsc,0 aceapex,1 aceapex,13 aceapex,21 aceapex,22 aceapex,23; do
+            set +e; ./turbobench silesia.tar -V0 -e$c -i1,1 > "res/one_$c.txt" 2>&1; echo "$c exit $?" | tee -a res/exit.txt; tail -4 "res/one_$c.txt"
+          done; true
+      - name: lldb
+        run: |
+          set +e
+          /usr/bin/lldb -b -o run -k 'bt all' -k 'register read' -k 'disassemble --pc' -k 'image lookup -a $pc' -k quit -- ./turbobench silesia.tar -V0 -eaceapex,22 -i1,1 > res/lldb.txt 2>&1
+          tail -150 res/lldb.txt; true
+      - name: aceapex CLI, level 22 round trip
+        run: |
+          set +e
+          export CPATH="$(brew --prefix)/include" LIBRARY_PATH="$(brew --prefix)/lib"
+          make -C aceapex aceapex > res/cli_build.log 2>&1 || tail -20 res/cli_build.log
+          for t in 1 3; do ./aceapex/aceapex c --in silesia.tar --out s$t.aet --level 22 --threads $t > res/cli_c$t.txt 2>&1; echo "cli c t$t exit $?" | tee -a res/exit.txt; ./aceapex/aceapex d --in s$t.aet --out s$t.out --threads $t > res/cli_d$t.txt 2>&1; echo "cli d t$t exit $?" | tee -a res/exit.txt; cmp silesia.tar s$t.out && echo "cli t$t round trip OK" | tee -a res/exit.txt; tail -3 res/cli_c$t.txt res/cli_d$t.txt; done
+          shasum -a 256 s1.aet s3.aet | tee -a res/exit.txt; ls -l s1.aet s3.aet | tee -a res/exit.txt
+          sleep 20; cp ~/Library/Logs/DiagnosticReports/*turbobench* ~/Library/Logs/DiagnosticReports/*aceapex* res/ 2>/dev/null; ls res; true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: bwt-mac-diag
+          path: res
