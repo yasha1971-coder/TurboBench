@@ -1,0 +1,49 @@
+# .github/workflows/bwt-mac.yml for the fork yasha1971-coder/TurboBench (BWT-TAR-1 step 4 (1), Yakiv 21.12): TurboBench itself on the
+# GitHub macOS arm64 runner of the robot's macOS table (macos-26, as release.yml's macos-aarch64), with the aceapex submodule at a
+# given commit, the BWT group as in CI + bwtsatan b68m + aceapex 22, A/A (aceapex 22 / bsc 0 before and after); the .tbb files and
+# outputs uploaded as an artifact - Rank is computed from them with plugrank (tbrank), no recalculation. Manual start only; it does
+# not create a release and does not touch powturbo/TurboBench.
+name: bwt-mac
+on:
+  workflow_dispatch:
+    inputs:
+      ace_sha:
+        description: aceapex commit (e.g. bwt-tar-1 head)
+        required: true
+jobs:
+  bwt:
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: aceapex at the given commit
+        run: |
+          cd aceapex && git fetch -q origin "${{ inputs.ace_sha }}" && git checkout -q "${{ inputs.ace_sha }}" && git submodule update --init --recursive -q
+          git rev-parse HEAD > ../aceapex.sha
+      - name: Build (as release.yml, macOS)
+        run: |
+          brew install nasm libomp
+          make
+          shasum -a 256 turbobench > turbobench.sha256
+      - name: silesia.tar
+        run: |
+          curl -L -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz
+          gunzip silesia.tar.gz
+          shasum -a 256 silesia.tar | tee silesia.sha256
+      - name: BWT group, b68m, aceapex 22, A/A
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu | tee machine.txt
+          run(){ mkdir -p res/$1; d=$1; shift; (cd res/$d && ../../turbobench ../../silesia.tar -V0 "$@" > out.txt 2>&1); }
+          run aa1 -eaceapex,22/bsc,0 -i3,1
+          run bwt -eBWT -aBWT -i3,1
+          run b68m -ebwtsatan,7b68m,8b68m,9b68m -b68m -aBWT -U -i3,1
+          run ours -eaceapex,22 -U -i3,1
+          run aa2 -eaceapex,22/bsc,0 -i3,1
+          cp aceapex.sha turbobench.sha256 silesia.sha256 machine.txt res/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bwt-mac
+          path: res
