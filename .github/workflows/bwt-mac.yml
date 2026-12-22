@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   bwt:
-    runs-on: macos-26
+    runs-on: macos-15   # macos-26 (the robot's) got no runner on 22.12; same M1 machines
     timeout-minutes: 300
     env:
       CC: gcc
@@ -57,7 +57,7 @@ jobs:
       - name: BWT group, b68m, aceapex 22, A/A
         run: |
           set -euo pipefail
-          sysctl -n machdep.cpu.brand_string hw.ncpu | tee res/machine.txt
+          sysctl -n machdep.cpu.brand_string hw.ncpu | tee res/machine.txt; sw_vers | tee -a res/machine.txt
           run(){ d=$1; shift; mkdir -p "res/$d"; (cd "res/$d" && ../../turbobench ../../silesia.tar -V0 "$@" > out.txt 2>&1); echo "== $d"; tail -40 "res/$d/out.txt"; }
           run aa1 -eaceapex,22/bsc,0 -i3,1
           if ! grep -rq 'aceapex' res/aa1; then echo 'aceapex is missing'; exit 1; fi
