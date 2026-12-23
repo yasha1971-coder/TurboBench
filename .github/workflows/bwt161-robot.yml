@@ -1,0 +1,43 @@
+# TRINITY-BWT161-ROBOT-1: the crown check of level 22 with #161 on the TurboBench robot's runner. TurboBench = powturbo master (its sha is
+# logged), built as in its release.yml / the earlier densel-robot run (STATIC=1, RUST=0 ...). One job per machine: the whole BWT group as the
+# robot runs it, then aceapex 22 of dev (BASE) and of dev + #161 (ACE), two independent series each, alternating. lscpu and every .tbb in
+# the artifact; Rank is computed afterwards from the .tbb with plugrank (no recalculation of speeds). Manual start only; nothing is pushed.
+name: bwt161-robot
+on:
+  workflow_dispatch:
+    inputs:
+      ace_sha: {description: "aceapex dev + #161 (working branch bwt161-robot)", required: true, default: ce2bbb26c4cfacd58fda85ada44fa15b00eecd99}
+      base_sha: {description: "aceapex dev without #161", required: true, default: a840fa358557ceedd7c0db565715ce9b70578301}
+permissions: {contents: read}
+jobs:
+  bwt:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-24.04, ubuntu-24.04-arm]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    env: {ACE_SHA: "${{ inputs.ace_sha }}", BASE_SHA: "${{ inputs.base_sha }}"}
+    steps:
+    - name: TurboBench master, silesia.tar
+      run: |
+        sudo apt-get update -qq; sudo apt-get install -y -qq build-essential nasm libomp-dev clang golang
+        mkdir -p res; lscpu | grep -E "Model name|^CPU\(s\)|Vendor" | tee res/cpu.txt
+        git clone -q https://github.com/powturbo/TurboBench.git tb && cd tb && git submodule update --init --recursive -j8 >/dev/null 2>&1
+        { git log --oneline -1; git -C aceapex log --oneline -1; } | tee ../res/commits.txt
+        curl -sSL --retry 3 https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz | gunzip -c > silesia.tar
+        python3 -c "import hashlib;h=hashlib.sha256(open('silesia.tar','rb').read()).hexdigest();print(h);assert h.startswith('a667bac80089b3d0')"
+    - name: build with aceapex BASE, then ACE
+      run: |
+        cd tb; F="STATIC=1 PHAZ=0 RUST=0 FIRETRAIL=0 BLOSC=0 OPENZL=0 PIVCO=0"
+        b(){ git -C aceapex fetch -q origin "$1" && git -C aceapex checkout -q "$1" && git -C aceapex submodule update --init --recursive -q && touch aceapex/src/aceapex_api.cpp
+             { make -j4 $F > ../make_$2.log 2>&1 || make $F >> ../make_$2.log 2>&1; } && cp turbobench ../tb_$2 && echo "$2 $(git -C aceapex rev-parse HEAD)" >> ../res/commits.txt; }
+        b "$BASE_SHA" base && b "$ACE_SHA" ace && sha256sum ../tb_base ../tb_ace | tee -a ../res/commits.txt
+    - name: BWT group as the robot, then aceapex 22 base / ace, two series each
+      run: |
+        cd tb; R=../res
+        r(){ d=$R/$1; shift; mkdir -p $d; (cd $d && ln -sf ../../tb/silesia.tar . && "$@" > out.txt 2>&1); echo "$(date -u +%T) $(basename $d) rc $?" >> $R/status.txt; }
+        r group ../../tb_base silesia.tar -V0 -eBWT -aBWT
+        r b68m  ../../tb_base silesia.tar -V0 -U -ebwtsatan,7b68m,8b68m,9b68m -b68m -aBWT
+        for s in 1 2; do r base$s ../../tb_base silesia.tar -V0 -U -eaceapex,22 -aBWT; r ace$s ../../tb_ace silesia.tar -V0 -U -eaceapex,22 -aBWT; done
+        cat $R/status.txt
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      if: always()
+      with: {name: "bwt161-${{ matrix.os }}", path: "res/"}
