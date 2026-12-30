@@ -25,6 +25,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential nasm make cmake libomp-dev clang golang gcc-14 g++-14 clang-20
           for x in gcc g++; do sudo update-alternatives --install /usr/bin/$x $x /usr/bin/$x-14 100; done
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-20 100; sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-20 100
+          clang --version | grep 'version 20'
           sudo update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14 100; sudo update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-14 100
       - name: Build (as release.yml, riscv64), level 27 added to the plugin list
         run: |
