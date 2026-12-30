@@ -1,0 +1,103 @@
+# TRINITY-RV27-3: level 27 decode on riscv64 (TH1520), one thread, decode only. a = dev c4e4973, w = + rv27-words (5bcee95), c = w + no clz in the
+# refill, d = c built with -mno-strict-align -mtune=thead-c906 (the ceiling, not the TurboBench flags). Manual start only, nothing is pushed.
+name: rv27-dec
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq g++-14-riscv64-linux-gnu gcc-14-riscv64-linux-gnu qemu-user
+          cat > patch_c.py <<'EOF'
+          # RV27-3: no clz in the refill (rv64gc has none: gcc calls __clzdi2). The bits consumed are summed from the table entries.
+          import sys
+          f=sys.argv[1]; s=open(f).read()
+          def rep(a,b,n=1):
+              global s
+              assert s.count(a)==n,(s.count(a),a[:70]); s=s.replace(a,b)
+          i=s.index("        if ((P0 <= PL) & (P1 <= PL) & (P2 <= PL) & (P3 <= PL)) { uint64_t B0 = ld64(P0) | TOP")
+          new='''#if defined(__riscv) && !defined(__riscv_zbb)
+                  if ((P0 <= PL) & (P1 <= PL) & (P2 <= PL) & (P3 <= PL)) { uint64_t B0 = ld64(P0), B1 = ld64(P1), B2 = ld64(P2), B3 = ld64(P3); (void)TOP;
+                      uint32_t k0 = 0, k1 = 0, k2 = 0, k3 = 0;   // low 8 bits: bits consumed of the word at P (7 + 5 * 11 = 62 at most); the symbols add above them
+                      const uint8_t* const lim0 = b1; const uint8_t* const lim1 = b2; const uint8_t* const lim2 = b3; const uint8_t* const lim3 = e3;
+          #define AXDL_KD(B, K, O) { const uint32_t e = tab[B & m]; B >>= e & 63; K += e; O = (uint8_t)(e >> 8); }
+          #define AXDL_K4(j) AXDL_KD(B0, k0, o0[i + j]) AXDL_KD(B1, k1, o1[i + j]) AXDL_KD(B2, k2, o2[i + j]) AXDL_KD(B3, k3, o3[i + j])
+          #define AXDL_KF(P, B, K, S, E) { P += (K & 255) >> 3; K &= 7; B = AXDL_LDW(P, S, E) >> K; }
+          #if defined(__riscv_misaligned_fast)
+          #define AXDL_LDW(P, S, E) ld64(P)
+          #else
+          #define AXDL_LDW(P, S, E) ldw(P, S, E)
+          #endif
+                      for (; i + 5 <= nm && ((P0 <= PL) & (P1 <= PL) & (P2 <= PL) & (P3 <= PL)); i += 5) { AXDL_K4(0) AXDL_K4(1) AXDL_K4(2) AXDL_K4(3) AXDL_K4(4) AXDL_KF(P0, B0, k0, b0, lim0) AXDL_KF(P1, B1, k1, b1, lim1) AXDL_KF(P2, B2, k2, b2, lim2) AXDL_KF(P3, B3, k3, b3, lim3) }
+          #undef AXDL_LDW
+          #undef AXDL_KF
+          #undef AXDL_K4
+          #undef AXDL_KD
+                      (void)lim0; (void)lim1; (void)lim2; (void)lim3;
+                      bp[0] = (uint64_t)(P0 - b0) * 8 + (k0 & 255); bp[1] = (uint64_t)(P1 - b1) * 8 + (k1 & 255);
+                      bp[2] = (uint64_t)(P2 - b2) * 8 + (k2 & 255); bp[3] = (uint64_t)(P3 - b3) * 8 + (k3 & 255); } }
+          #else
+          '''
+          s=s[:i]+new+s[i:]
+          j=s.index("bp[2] = (uint64_t)(P2 - b2) * 8 + (uint64_t)__builtin_clzll(B2)"); k=s.index("\n",j)
+          s=s[:k+1]+"#endif\n"+s[k+1:]
+          open(f,'w').write(s)
+          EOF
+          cat > dec.cpp <<'EOF'
+          #include "aceapex.h"
+          #include <cstdio>
+          #include <cstdlib>
+          #include <cstring>
+          #include <ctime>
+          #include <vector>
+          static double now(){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec*1e-9;}
+          static std::vector<char> rd(const char*p){FILE*f=fopen(p,"rb");if(!f)exit(9);fseek(f,0,2);long n=ftell(f);rewind(f);std::vector<char>v(n);if(fread(v.data(),1,n,f)!=(size_t)n)exit(9);fclose(f);return v;}
+          int main(int c,char**v){auto a=rd(v[1]);auto o=rd(v[2]);int R=atoi(v[3]);std::vector<char>d(o.size()+64);double b=1e9;
+           for(int i=0;i<R;i++){memset(d.data(),0,d.size());double t=now();long r=aceapex_decompress_mt(a.data(),a.size(),d.data(),o.size(),1);t=now()-t;if(r!=(long)o.size()||memcmp(d.data(),o.data(),o.size())){puts("BAD");return 1;}if(t<b)b=t;printf(" %.3f",t);}
+           printf(" | best %.3f s %.2f MB/s ok\n",b,o.size()/1e6/b);}
+          EOF
+          cat > enc.cpp <<'EOF'
+          #include "aceapex.h"
+          #include <cstdio>
+          #include <vector>
+          int main(int c,char**v){FILE*f=fopen(v[1],"rb");fseek(f,0,2);long n=ftell(f);rewind(f);std::vector<char>a(n),o(n+n/8+65536);if(fread(a.data(),1,n,f)!=(size_t)n)return 1;long r=aceapex_compress(a.data(),n,o.data(),o.size(),27,0);printf("%ld\n",r);f=fopen(v[2],"wb");fwrite(o.data(),1,r,f);fclose(f);}
+          EOF
+          git clone -q --recursive https://github.com/yasha1971-coder/aceapex.git w; cd w; git fetch -q origin rv27-words; git checkout -q c4e4973; cd ..; cp -r w a; cd w
+          git -c user.name=x -c user.email=x@x merge -q -m m 5bcee95; cd ..; cp -r w c; python3 patch_c.py c/src/dense/dense_codec.h
+          git clone -q --depth 1 -b v1.5.6 https://github.com/facebook/zstd.git zs; Z=$PWD/zs/lib; X=riscv64-linux-gnu; F="-O3 -march=rv64gc -mabi=lp64d -fno-tree-vectorize"
+          mkdir z zx; (cd z; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do $X-gcc-14 $F -DZSTD_DISABLE_ASM -c $f; done; $X-ar rcs libz.a *.o)
+          (cd zx; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do gcc -O2 -DZSTD_DISABLE_ASM -c $f; done; ar rcs libz.a *.o)
+          for v in a w c; do $X-g++-14 $F -std=c++17 -DXXH_INLINE_ALL -I$Z -I$v/src -c $v/src/aceapex_api.cpp -o $v.o; done
+          $X-g++-14 $F -std=c++17 -mtune=thead-c906 -mno-strict-align -DXXH_INLINE_ALL -I$Z -Ic/src -c c/src/aceapex_api.cpp -o d.o
+          mkdir out; for v in a w c d; do $X-g++-14 -O2 -static -Ia/src dec.cpp $v.o z/libz.a -o out/dec_$v -lpthread; done
+          g++ -O3 -march=haswell -std=c++17 -DXXH_INLINE_ALL -I$Z -Ia/src -c a/src/aceapex_api.cpp -o x.o; g++ -O2 -Ia/src enc.cpp x.o zx/libz.a -o enc -lpthread
+          curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
+          echo "a667bac80089b3d04d5496772149e632f0758974b0579d743cd8d6e5e0d63eb2  silesia.tar" | sha256sum -c
+          ./enc silesia.tar out/s.27 | tee /dev/stderr | grep -x 56957763
+          for v in a w c d; do qemu-riscv64 out/dec_$v out/s.27 silesia.tar 1; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rv27bin
+          path: out
+  run:
+    needs: build
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rv27bin
+          path: out
+      - name: Decode
+        run: |
+          set -euo pipefail
+          lscpu | head -8; uptime
+          curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
+          chmod +x out/dec_*
+          for s in a w c d d c w a a w c d; do echo -n "RES $s"; taskset -c 2 out/dec_$s out/s.27 silesia.tar 5; done
+          uptime
