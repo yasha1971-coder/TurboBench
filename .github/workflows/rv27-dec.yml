@@ -1,3 +1,4 @@
+# TRINITY-RV27-4: + f g h i (patch_rv4.py on c: the command loop without glibc memcpy) and the hwprobe of misaligned access.
 # TRINITY-RV27-3: level 27 decode on riscv64 (TH1520), one thread, decode only. a = dev c4e4973, w = + rv27-words (5bcee95), c = w + no clz in the
 # refill, d = c built with -mno-strict-align -mtune=thead-c906 (the ceiling, not the TurboBench flags). Manual start only, nothing is pushed.
 name: rv27-dec
@@ -89,6 +90,54 @@ jobs:
           struct PE { uint16_t lit""")
           open(f,'w').write(s)
           EOF
+          cat > patch_rv4.py <<'EOF'
+          # TRINITY-RV27-4: level 27 command loop on riscv64 without __riscv_misaligned_fast. Applied to c (after patch_c.py). x86 and ARM unchanged:
+          # every change is inside #if defined(__riscv) && !defined(__riscv_misaligned_fast).
+          #   f: cp32 = 4 ld + 4 sd (inline asm, hardware misaligned access) instead of a call to glibc memcpy(32)
+          #   g: f + the batched loop skips the literal copy when L == 0 and the match copy when the command has no match
+          #   h: f + the batched loop copies by length in 16-byte steps (16, or 32 when > 16), skipping zero lengths
+          #   i: f + by length in 16-byte steps without the zero test (always 16, 32 when > 16)
+          # usage: python3 patch_rv4.py <f|g|h|i> <dense_codec.h>
+          import sys
+          v, f = sys.argv[1], sys.argv[2]; s = open(f).read()
+          def rep(a, b):
+              global s
+              assert s.count(a) == 1, (s.count(a), a[:70]); s = s.replace(a, b)
+          RV = "#if defined(__riscv) && !defined(__riscv_misaligned_fast)"
+          rep("#else\ninline void cp32(uint8_t* d, const uint8_t* s) { memcpy(d, s, 32); }\n#endif\n", RV.replace("#if", "#elif") + '''
+          // RV27-4: gcc -march=rv64gc calls glibc memcpy for memcpy(d, s, 32) at unknown alignment (two calls per command). Plain ld / sd instead:
+          // the base ISA allows misaligned accesses (the hardware or the kernel completes them); the operands tell the compiler which bytes are read
+          // and written. All four words are read before any is written, as with the 32-byte vector copy.
+          typedef unsigned char AxRv8[8];
+          inline uint64_t rv_ld(const uint8_t* p) { uint64_t v; __asm__("ld %0, %1" : "=r"(v) : "m"(*(const AxRv8*)p)); return v; }
+          inline void rv_sd(uint8_t* p, uint64_t v) { __asm__("sd %1, %0" : "=m"(*(AxRv8*)p) : "r"(v)); }
+          inline void cp16(uint8_t* d, const uint8_t* s) { const uint64_t a = rv_ld(s), b = rv_ld(s + 8); rv_sd(d, a); rv_sd(d + 8, b); }
+          inline void cp32(uint8_t* d, const uint8_t* s) { const uint64_t a = rv_ld(s), b = rv_ld(s + 8), c = rv_ld(s + 16), e = rv_ld(s + 24); rv_sd(d, a); rv_sd(d + 8, b); rv_sd(d + 16, c); rv_sd(d + 24, e); }
+          #else
+          inline void cp32(uint8_t* d, const uint8_t* s) { memcpy(d, s, 32); }
+          #endif
+          ''')
+          if v != "f":
+              # the batched loop: literal copy at the top of the body, match copy at the bottom (lengths <= 32 here; longer ones take the fl & 2 branch,
+              # whose copies stay cp32). Source bytes of a match end at w - d + 32 <= w - 1 (d >= 33): written before they are read, as before.
+              if v == "g": LIT, MAT = "if (L) cp32(w, li);", "if (fl & 1) cp32(w, w - d);"
+              if v == "h": LIT, MAT = "if (L) { cp16(w, li); if (L > 16) cp16(w + 16, li + 16); }", "if (fl & 1) { const uint8_t* const sp = w - d; cp16(w, sp); if (A.len > 16) cp16(w + 16, sp + 16); }"
+              if v == "i": LIT, MAT = "cp16(w, li); if (L > 16) cp16(w + 16, li + 16);", "{ const uint8_t* const sp = w - d; cp16(w, sp); if (A.len > 16) cp16(w + 16, sp + 16); }"
+              a = "                cp32(w, li); const uint32_t v = ((uint32_t)q0[0] | (uint32_t)q1[0] << 8 | (uint32_t)q2[0] << 16) & Bm.mask; const uint32_t L = A.lit, fl = A.fl; q0 += A.i0; q1 += A.i1; q2 += A.i2;\n"
+              rep(a, RV + "\n                const uint32_t v = ((uint32_t)q0[0] | (uint32_t)q1[0] << 8 | (uint32_t)q2[0] << 16) & Bm.mask; const uint32_t L = A.lit, fl = A.fl; q0 += A.i0; q1 += A.i1; q2 += A.i2;\n"
+                  "                if (__builtin_expect(!(fl & 2), 1)) { " + LIT + " } else cp32(w, li);\n#else\n" + a + "#endif\n")
+              b = "                cp32(w, w - d); w += A.len; } while (cs != ce);\n"
+              rep(b, RV + "\n                " + MAT + " w += A.len; } while (cs != ce);\n#else\n" + b + "#endif\n")
+          open(f, 'w').write(s)
+          EOF
+          cat > hwp.c <<'EOF'
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <sys/syscall.h>
+          struct kv { long long k; unsigned long long v; };
+          int main(void) { struct kv p[2] = {{5, 0}, {9, 0}}; long r = syscall(258, p, 2, 0, 0, 0);
+            printf("hwprobe %ld: CPUPERF_0 (key 5) = %llu, MISALIGNED_SCALAR_PERF (key 9; 0 unknown, 1 emulated, 2 slow, 3 fast, 4 unsupported) = %llu (key %lld)\n", r, p[0].v, p[1].v, p[1].k); return 0; }
+          EOF
           cat > dec.cpp <<'EOF'
           #include "aceapex.h"
           #include <cstdio>
@@ -110,17 +159,19 @@ jobs:
           EOF
           git clone -q --recursive https://github.com/yasha1971-coder/aceapex.git w; cd w; git fetch -q origin rv27-words; git checkout -q c4e4973; cd ..; cp -r w a; cd w
           git -c user.name=x -c user.email=x@x merge -q -m m 5bcee95; cd ..; cp -r w c; python3 patch_c.py c/src/dense/dense_codec.h; cp -r c e; python3 patch_e.py e/src/dense/dense_codec.h; cp -r c t; python3 patch_t.py t/src/dense/dense_codec.h
+          for v in f g h i; do cp -r c $v; python3 patch_rv4.py $v $v/src/dense/dense_codec.h; done
           git clone -q --depth 1 -b v1.5.6 https://github.com/facebook/zstd.git zs; Z=$PWD/zs/lib; X=riscv64-linux-gnu; F="-O3 -march=rv64gc -mabi=lp64d -fno-tree-vectorize"
           mkdir z zx; (cd z; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do $X-gcc-14 $F -DZSTD_DISABLE_ASM -c $f; done; $X-ar rcs libz.a *.o)
           (cd zx; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do gcc -O2 -DZSTD_DISABLE_ASM -c $f; done; ar rcs libz.a *.o)
-          for v in a w c e t; do $X-g++-14 $F -std=c++17 -DXXH_INLINE_ALL -I$Z -I$v/src -c $v/src/aceapex_api.cpp -o $v.o; done
+          for v in a w c e t f g h i; do $X-g++-14 $F -std=c++17 -DXXH_INLINE_ALL -I$Z -I$v/src -c $v/src/aceapex_api.cpp -o $v.o; done
           $X-g++-14 $F -std=c++17 -mtune=thead-c906 -mno-strict-align -DXXH_INLINE_ALL -I$Z -Ic/src -c c/src/aceapex_api.cpp -o d.o
-          mkdir out; for v in a w c d e t; do $X-g++-14 -O2 -static -Ia/src dec.cpp $v.o z/libz.a -o out/dec_$v -lpthread; done
+          mkdir out; $X-gcc-14 -O2 -static hwp.c -o out/hwp; for v in a w c d e t f g h i; do $X-g++-14 -O2 -static -Ia/src dec.cpp $v.o z/libz.a -o out/dec_$v -lpthread; done
           g++ -O3 -march=haswell -std=c++17 -DXXH_INLINE_ALL -I$Z -Ia/src -c a/src/aceapex_api.cpp -o x.o; g++ -O2 -Ia/src enc.cpp x.o zx/libz.a -o enc -lpthread
           curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
           echo "a667bac80089b3d04d5496772149e632f0758974b0579d743cd8d6e5e0d63eb2  silesia.tar" | sha256sum -c
           ./enc silesia.tar out/s.27 | tee /dev/stderr | grep -x 56957763
-          for v in a w c d e t; do qemu-riscv64 out/dec_$v out/s.27 silesia.tar 1; done
+          for v in a w c d e t f g h i; do qemu-riscv64 out/dec_$v out/s.27 silesia.tar 1; done
+          for v in c f g h i; do echo "$v: memcpy calls $(riscv64-linux-gnu-objdump -dr $v.o | grep -c 'R_RISCV_CALL.*memcpy')"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rv27bin
@@ -139,6 +190,6 @@ jobs:
           set -euo pipefail
           lscpu | head -8; uptime
           curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
-          chmod +x out/dec_*
-          for s in t a c e e c a t; do echo -n "RES $s"; taskset -c 2 out/dec_$s out/s.27 silesia.tar 5; done
+          chmod +x out/dec_* out/hwp; out/hwp || true; dmesg 2>/dev/null | grep -i -m3 'unaligned\|misaligned' || true
+          for s in a c f g h i i h g f c a; do echo -n "RES $s"; taskset -c 2 out/dec_$s out/s.27 silesia.tar 5; done
           uptime
