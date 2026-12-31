@@ -48,6 +48,47 @@ jobs:
           s=s[:k+1]+"#endif\n"+s[k+1:]
           open(f,'w').write(s)
           EOF
+          cat > patch_t.py <<'EOF'
+          # timing only: seconds per phase of level 27 decode (rdtime), printed at exit
+          import sys
+          f=sys.argv[1]; s=open(f).read()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1,(s.count(a),a[:60]); s=s.replace(a,b)
+          rep("struct PE { uint16_t lit","""struct TT { uint64_t t[8] = {0}; ~TT() { double q = 0; for (int i = 0; i < 5; ++i) q += (double)t[i]; static const char* const N[5] = {"huff", "cmds", "xxh", "unfilter", "table"}; for (int i = 0; i < 5; ++i) fprintf(stderr, " %s %.1f%%", N[i], 100.0 * (double)t[i] / q); fprintf(stderr, "\\n"); } };
+          inline TT TTT; inline uint64_t tnow() { uint64_t v; __asm__ volatile("rdtime %0" : "=r"(v)); return v; }
+          struct PE { uint16_t lit""")
+          rep("        if (!get_stream(p, e, sc, tc, tab.data())","        const uint64_t tA = tnow();\n        if (!get_stream(p, e, sc, tc, tab.data())")
+          rep("        const uint8_t* li = sl; const uint8_t* const le","        const uint64_t tB = tnow(); TTT.t[0] += tB - tA;\n        const uint8_t* li = sl; const uint8_t* const le")
+          rep("        if (xxh) { const uint64_t h = xxh(out + op","        const uint64_t tC = tnow(); TTT.t[1] += tC - tB;\n        if (xxh) { const uint64_t h = xxh(out + op")
+          rep("        op = end;\n","        TTT.t[2] += tnow() - tC; op = end;\n")
+          rep("    if (fl) unfilter(out, n, fl);","    const uint64_t tD = tnow(); if (fl) unfilter(out, n, fl); TTT.t[3] += tnow() - tD;")
+          rep("      huff_table(L, cnt, nz, tab); }","      const uint64_t tE = tnow(); huff_table(L, cnt, nz, tab); const uint64_t tF = tnow() - tE; TTT.t[4] += tF; TTT.t[0] -= tF; }")
+          s="#include <cstdio>\n"+s if not s.startswith('#pragma once') else s.replace('#pragma once','#pragma once\n#include <cstdio>',1)
+          open(f,'w').write(s)
+          EOF
+          cat > patch_e.py <<'EOF'
+          # look-ahead: a second cursor runs LA commands ahead inside a batch and touches the first byte of each far copy source
+          import sys
+          f=sys.argv[1]; s=open(f).read()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1,(s.count(a),a[:60]); s=s.replace(a,b)
+          rep("            do { const uint32_t c = *cs++; const FA& A = FTB->a[c]; const FB& Bm = FTB->b[c];\n","""            enum { LA = 24 }; const uint8_t* zc = cs; const uint8_t *z0 = q0, *z1 = q1, *z2 = q2; uint32_t zr = rr; uint8_t* zw = w;
+                      auto ahead = [&] { const uint32_t c = *zc++; const FA& A = FTB->a[c]; const FB& Bm = FTB->b[c];
+                          const uint32_t v = ((uint32_t)z0[0] | (uint32_t)z1[0] << 8 | (uint32_t)z2[0] << 16) & Bm.mask; z0 += A.i0; z1 += A.i1; z2 += A.i2; zr = (zr & Bm.rm) + v + A.mn; zw += A.lit;
+                          if (zr > 32768 && (uint64_t)zr < (uint64_t)(zw - ob)) AX_TOUCH(zw - zr); zw += A.len; };
+                      for (int k = 0; k < LA && zc != ce; ++k) ahead();
+                      do { if (zc != ce) ahead(); const uint32_t c = *cs++; const FA& A = FTB->a[c]; const FB& Bm = FTB->b[c];
+          """)
+          rep("struct PE { uint16_t lit","""#if defined(__riscv)
+          #define AX_TOUCH(p) __asm__ volatile("lb zero, 0(%0)" : : "r"(p) : "memory")
+          #else
+          #define AX_TOUCH(p) __builtin_prefetch(p)
+          #endif
+          struct PE { uint16_t lit""")
+          open(f,'w').write(s)
+          EOF
           cat > dec.cpp <<'EOF'
           #include "aceapex.h"
           #include <cstdio>
@@ -68,18 +109,18 @@ jobs:
           int main(int c,char**v){FILE*f=fopen(v[1],"rb");fseek(f,0,2);long n=ftell(f);rewind(f);std::vector<char>a(n),o(n+n/8+65536);if(fread(a.data(),1,n,f)!=(size_t)n)return 1;long r=aceapex_compress(a.data(),n,o.data(),o.size(),27,0);printf("%ld\n",r);f=fopen(v[2],"wb");fwrite(o.data(),1,r,f);fclose(f);}
           EOF
           git clone -q --recursive https://github.com/yasha1971-coder/aceapex.git w; cd w; git fetch -q origin rv27-words; git checkout -q c4e4973; cd ..; cp -r w a; cd w
-          git -c user.name=x -c user.email=x@x merge -q -m m 5bcee95; cd ..; cp -r w c; python3 patch_c.py c/src/dense/dense_codec.h
+          git -c user.name=x -c user.email=x@x merge -q -m m 5bcee95; cd ..; cp -r w c; python3 patch_c.py c/src/dense/dense_codec.h; cp -r c e; python3 patch_e.py e/src/dense/dense_codec.h; cp -r c t; python3 patch_t.py t/src/dense/dense_codec.h
           git clone -q --depth 1 -b v1.5.6 https://github.com/facebook/zstd.git zs; Z=$PWD/zs/lib; X=riscv64-linux-gnu; F="-O3 -march=rv64gc -mabi=lp64d -fno-tree-vectorize"
           mkdir z zx; (cd z; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do $X-gcc-14 $F -DZSTD_DISABLE_ASM -c $f; done; $X-ar rcs libz.a *.o)
           (cd zx; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do gcc -O2 -DZSTD_DISABLE_ASM -c $f; done; ar rcs libz.a *.o)
-          for v in a w c; do $X-g++-14 $F -std=c++17 -DXXH_INLINE_ALL -I$Z -I$v/src -c $v/src/aceapex_api.cpp -o $v.o; done
+          for v in a w c e t; do $X-g++-14 $F -std=c++17 -DXXH_INLINE_ALL -I$Z -I$v/src -c $v/src/aceapex_api.cpp -o $v.o; done
           $X-g++-14 $F -std=c++17 -mtune=thead-c906 -mno-strict-align -DXXH_INLINE_ALL -I$Z -Ic/src -c c/src/aceapex_api.cpp -o d.o
-          mkdir out; for v in a w c d; do $X-g++-14 -O2 -static -Ia/src dec.cpp $v.o z/libz.a -o out/dec_$v -lpthread; done
+          mkdir out; for v in a w c d e t; do $X-g++-14 -O2 -static -Ia/src dec.cpp $v.o z/libz.a -o out/dec_$v -lpthread; done
           g++ -O3 -march=haswell -std=c++17 -DXXH_INLINE_ALL -I$Z -Ia/src -c a/src/aceapex_api.cpp -o x.o; g++ -O2 -Ia/src enc.cpp x.o zx/libz.a -o enc -lpthread
           curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
           echo "a667bac80089b3d04d5496772149e632f0758974b0579d743cd8d6e5e0d63eb2  silesia.tar" | sha256sum -c
           ./enc silesia.tar out/s.27 | tee /dev/stderr | grep -x 56957763
-          for v in a w c d; do qemu-riscv64 out/dec_$v out/s.27 silesia.tar 1; done
+          for v in a w c d e t; do qemu-riscv64 out/dec_$v out/s.27 silesia.tar 1; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rv27bin
@@ -99,5 +140,5 @@ jobs:
           lscpu | head -8; uptime
           curl -fsSL -o silesia.tar.gz https://github.com/DataCompression/corpus-collection/raw/main/Silesia-Corpus/silesia.tar.gz; gunzip silesia.tar.gz
           chmod +x out/dec_*
-          for s in a w c d d c w a a w c d; do echo -n "RES $s"; taskset -c 2 out/dec_$s out/s.27 silesia.tar 5; done
+          for s in t a c e e c a t; do echo -n "RES $s"; taskset -c 2 out/dec_$s out/s.27 silesia.tar 5; done
           uptime
