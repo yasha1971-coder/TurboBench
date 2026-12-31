@@ -1,5 +1,5 @@
 # ACEAPEX-RV27-5: decompression on riscv64 (TH1520, Scaleway EM-RV1), one thread, levels 1 12 13 22 26 27 on silesia.tar, the TurboBench flags.
-#   dev = c4e4973; a = rv27-dec 3fde7f6 (level 27 only); b = rv27-dec 81e2e06 (all decoders, the copy chosen by the probe); b0 = b with the calls to memcpy
+#   dev = c4e4973; a = rv27-dec 3fde7f6 (level 27 only); b = rv27-dec 50b04de (all decoders, the copy chosen by the probe); b0 = b with the calls to memcpy
 #   forced (what a core with slow misaligned accesses gets). Manual start only, nothing is pushed.
 name: rv27-dec
 on:
@@ -48,10 +48,10 @@ jobs:
           // probe.cpp - RV27-5: which copy this machine takes, five fresh measurements, and their cost
           #include <cstdio>
           #include "ax_rv_copy.h"
-          int main() { for (int i = 0; i < 5; i++) { const uint64_t t = axrv::now_ns(); const bool f = axrv::measure(); printf("probe: %s, %.3f ms\n", f ? "ld / sd" : "memcpy", (double)(axrv::now_ns() - t) / 1e6); } }
+          int main() { printf("allowed by the kernel: %d\n", axrv::allowed()); if (axrv::allowed()) for (int i = 0; i < 5; i++) { const uint64_t t = axrv::now_ns(); const bool f = axrv::measure(); printf("probe: %s, %.3f ms\n", f ? "ld / sd" : "memcpy", (double)(axrv::now_ns() - t) / 1e6); } }
           EOF
           git clone -q https://github.com/yasha1971-coder/aceapex.git w
-          for x in dev:c4e4973 a:3fde7f6 b:81e2e06; do git -C w worktree add -q --detach ../${x%%:*} ${x#*:}; done
+          for x in dev:c4e4973 a:3fde7f6 b:50b04de; do git -C w worktree add -q --detach ../${x%%:*} ${x#*:}; done
           git clone -q --depth 1 -b v1.5.6 https://github.com/facebook/zstd.git zs; Z=$PWD/zs/lib; X=riscv64-linux-gnu; F="-O3 -march=rv64gc -mabi=lp64d -fno-tree-vectorize"
           mkdir z zx out; (cd z; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do $X-gcc-14 $F -DZSTD_DISABLE_ASM -c $f; done; $X-ar rcs libz.a *.o)
           (cd zx; for f in $Z/common/*.c $Z/compress/*.c $Z/decompress/*.c; do gcc -O2 -DZSTD_DISABLE_ASM -c $f; done; ar rcs libz.a *.o)
