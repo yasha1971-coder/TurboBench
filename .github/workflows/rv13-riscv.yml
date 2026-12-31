@@ -32,6 +32,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p res; lscpu | tee res/lscpu.txt; free -m; git -C aceapex rev-parse HEAD | tee res/aceapex.sha; git -C misa77 rev-parse HEAD | tee res/misa77.sha
+          # aceapex: dev c4e4973 + rv27-words 5bcee95 + patch_c.py + patch_rv4.py i (rv27-dec.yml, run 52927975742); the archive bytes do not change
+          curl -fsSL -o d.yml https://raw.githubusercontent.com/yasha1971-coder/TurboBench/5673f40/.github/workflows/rv27-dec.yml
+          python3 - <<'EOF'
+          import re
+          t = open('d.yml').read()
+          for f in ('patch_c.py', 'patch_rv4.py'):
+              m = re.search(r"          cat > %s <<'EOF'\n(.*?)\n          EOF\n" % re.escape(f), t, re.S)
+              open(f, 'w').write('\n'.join(l[10:] for l in m[1].split('\n')) + '\n')
+          EOF
+          (cd aceapex; git fetch -q origin dev rv27-words; git checkout -q c4e4973; git -c user.name=x -c user.email=x@x merge -q -m m 5bcee95)
+          python3 patch_c.py aceapex/src/dense/dense_codec.h; python3 patch_rv4.py i aceapex/src/dense/dense_codec.h; git -C aceapex diff --stat
           sed -i 's#"1,2,3,4,9,11,12,13,14,15,16,17,18,21,22,23/t\#"#"1,2,3,4,9,11,12,13,14,15,16,17,18,21,22,23,27/t\#"#' plugin.cc
           grep -c '21,22,23,27/t' plugin.cc
           make STATIC=1 AOCL=0 BLOSC=0 BROTLI=0 FLZMA=0 GLZA=0 KANZI=0 LIZARD=0 LZFSE=0 LZHAM=0 LZO=0 LZRAVEN=0 LZSA=0 MINIZ=0 MS_COMPRESS=0 OPENZL=0 OPENMP=0 PIVCO=0 RUST=0 WZIP=0 XZ=0 > res/build.log 2>&1 || { tail -60 res/build.log; exit 1; }
@@ -40,7 +51,7 @@ jobs:
       - name: Two series
         run: |
           set -uo pipefail
-          for s in 1 2; do mkdir -p s$s; (cd s$s; ../turbobench ../silesia.tar -eaceapex,1,12,13,27/zstd,3/libdeflate,6,12/zlib,6/misa77,11,13/memcpy -i1,3 -v2 -V0 2>&1 | tee ../res/series$s.txt; cp *.tbb ../res/s$s.tbb); done
+          for s in 1 2; do mkdir -p s$s; (cd s$s; ../turbobench ../silesia.tar -eaceapex,1,27/zstd,3/libdeflate,6,12/zlib,6,9/misa77,11,13/memcpy -i1,3 -v2 -V0 2>&1 | tee ../res/series$s.txt; cp *.tbb ../res/s$s.tbb); done
           cat res/*.tbb
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
